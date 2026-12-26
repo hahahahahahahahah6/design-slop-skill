@@ -44,16 +44,30 @@ Slop score: 90/100  (8 findings, 7 rules)
 ## How it works
 
 `scripts/detect.py` parses `<style>` blocks, inline `style=""` attributes, and
-relative linked stylesheets, then checks 7 rules. Each finding carries a rule id,
+relative linked stylesheets, and HTML Tailwind utility classes, then checks 7 rules. Each finding carries a rule id,
 file, line number, code snippet, and a bilingual suggestion. Rules are weighted
 (SLOP-004/SLOP-005: 20, others: 10) into a 0–100 slop score. Exit code 1 = slop
-found, 0 = clean. `--json` emits machine-readable output for CI.
+found, 0 = clean. `--json` emits machine-readable output for CI. Version 0.2.0 is available with `--version`.
+
+Tailwind utility mapping (variants such as `md:` are recognized):
+
+| Rule | Utilities detected |
+| --- | --- |
+| SLOP-001 | `rounded-3xl` (24px, deliberately included), padded `rounded-full`, and arbitrary radii over 24px or 1.5rem. CSS remains strictly over 24px. |
+| SLOP-002 | `backdrop-blur*` with `bg-transparent` or a color background with opacity below 50. |
+| SLOP-003 | Purple-family arbitrary shadows and named purple, pink, fuchsia, violet or magenta colored shadows. |
+| SLOP-004 | Directional gradient with a purple-family named stop or purple arbitrary hex stop. |
+| SLOP-005 | Black or near-black body/html background without a light path; a `dark:` variant counts as theme awareness. |
+| SLOP-006 | Centered `text-5xl` or larger, or `text-7xl` or larger without centering. Tailwind's 6xl is 60px and 7xl is 72px, straddling the CSS 64px threshold. |
+| SLOP-007 | `max-w-xs` through `max-w-2xl` with `mx-auto`; grid utilities count for the global grid check. |
 
 `scripts/fix.py` rewrites the offending CSS toward human-crafted defaults:
 radius clamped to 10px, blur dropped and translucent backgrounds solidified,
 glow shadows neutralized, purple gradients flattened to solid colors, a
 `prefers-color-scheme: light` block appended for dark-only pages, hero titles
 tamed to 2.25rem left-aligned, narrow containers widened to 72rem.
+
+The fixer rewrites CSS only; Tailwind classes need manual or agent edits.
 
 Two things still need a human (or a design-aware pass) after the fixer runs:
 adding a real theme-toggle button, and restructuring single-column layouts into
@@ -72,9 +86,10 @@ See `SKILL.md` for the full agent-facing instructions.
 python3 -m unittest tests.test_detect
 ```
 
-23 tests: one fixture per slop rule, a clean human-crafted negative that must
+33 tests: one fixture per slop rule, a clean human-crafted negative that must
 stay silent, a max-slop mixed fixture, JSON output, score weighting, and
-fix-verification (re-detection score must drop after fixing).
+fix-verification (re-detection score must drop after fixing), and Tailwind
+utility fixtures (slop page must trigger all 7 rules, clean page silent).
 
 ## How this differs
 
