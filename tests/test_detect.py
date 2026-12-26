@@ -3,6 +3,7 @@
 clean.html must stay silent, and fix.py must lower the slop score."""
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -94,6 +95,67 @@ class TestDetect(unittest.TestCase):
         # prefers-color-scheme present -> SLOP-005 must not fire
         findings, seen = rules_for("clean.html")
         self.assertNotIn("SLOP-005", seen)
+
+
+class TestTailwind(unittest.TestCase):
+    def scan(self, html):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "page.html"
+            path.write_text(html, encoding="utf-8")
+            return detect.detect_paths([path])
+
+    def test_fixture_and_locations(self):
+        findings, seen = rules_for("tailwind-slop.html")
+        self.assertEqual(set(seen), set(detect.RULES))
+        self.assertTrue(all(f.filename.endswith("tailwind-slop.html") for f in findings))
+        self.assertTrue(any(f.line == 4 and "<h1" in f.snippet for f in findings))
+
+    def test_clean_fixture(self):
+        findings, seen = rules_for("tailwind-clean.html")
+        self.assertEqual((findings, seen), ([], []))
+
+    def test_radius(self):
+        for classes in ("md:rounded-3xl", "rounded-[25px]", "rounded-[1.6rem]", "rounded-full p-4"):
+            self.assertIn("SLOP-001", self.scan('<div class="%s">' % classes)[2])
+        for classes in ("rounded-2xl", "rounded-[24px]", "rounded-full"):
+            self.assertNotIn("SLOP-001", self.scan('<div class="%s">' % classes)[2])
+
+    def test_glass(self):
+        for bg in ("bg-white/10", "bg-blue-500/49", "bg-transparent"):
+            self.assertIn("SLOP-002", self.scan('<div class="backdrop-blur-sm %s">' % bg)[2])
+        self.assertNotIn("SLOP-002", self.scan('<div class="backdrop-blur bg-white/50">')[2])
+
+    def test_shadow(self):
+        for shadow in ("shadow-purple-500/50", "shadow-fuchsia-500", "shadow-[0_0_40px_rgba(168,85,247,0.5)]"):
+            self.assertIn("SLOP-003", self.scan('<div class="%s">' % shadow)[2])
+
+    def test_gradient(self):
+        for stop in ("from-indigo-500", "via-pink-400", "to-[#a855f7]"):
+            self.assertIn("SLOP-004", self.scan('<div class="bg-linear-to-r %s">' % stop)[2])
+        self.assertNotIn("SLOP-004", self.scan('<div class="bg-gradient-to-r from-blue-500">')[2])
+
+    def test_dark_background(self):
+        for bg in ("bg-black", "bg-neutral-950", "bg-[#101010]"):
+            self.assertIn("SLOP-005", self.scan("<body class='%s'>" % bg)[2])
+        self.assertNotIn("SLOP-005", self.scan('<body class="bg-white dark:bg-black">')[2])
+        self.assertNotIn("SLOP-005", self.scan('<body class="bg-black"><div class="dark:text-white">')[2])
+
+    def test_hero_sizes(self):
+        for classes in ("text-5xl text-center", "text-6xl text-center", "text-7xl"):
+            self.assertIn("SLOP-006", self.scan('<h2 class="%s">' % classes)[2])
+        self.assertNotIn("SLOP-006", self.scan('<h1 class="text-6xl">')[2])
+
+    def test_container_and_grid(self):
+        html = "<div class='max-w-2xl\n mx-auto'></div>"
+        findings, _, seen = self.scan(html)
+        self.assertIn("SLOP-007", seen)
+        self.assertEqual(sum(f.rule_id == "SLOP-007" for f in findings), 2)
+        findings, _, _ = self.scan(html + '<div class="md:grid-cols-3">')
+        self.assertEqual(sum(f.rule_id == "SLOP-007" for f in findings), 1)
+        self.assertNotIn("SLOP-007", self.scan('<div class="max-w-7xl mx-auto grid">')[2])
+
+    def test_version(self):
+        self.assertEqual(detect.__version__, "0.2.0")
 
 
 class TestFix(unittest.TestCase):
