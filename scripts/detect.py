@@ -20,6 +20,9 @@ import json
 import re
 import sys
 from pathlib import Path
+from html.parser import HTMLParser
+
+__version__ = "0.2.0"
 
 RULES = {
     "SLOP-001": {
@@ -318,6 +321,96 @@ def extract_css_sources(path: Path):
     return sources
 
 
+class UtilityParser(HTMLParser):
+    """Collect real HTML start tags, including multiline class attributes."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.elements = []
+
+    def handle_starttag(self, tag, attrs):
+        classes = next((value for name, value in attrs if name == "class"), None)
+        if classes:
+            self.elements.append((tag.lower(), classes.split(), self.getpos()[0],
+                                  self.get_starttag_text()))
+
+    handle_startendtag = handle_starttag
+
+
+def utility_base(token):
+    # Split variants outside arbitrary values, where colons may be CSS syntax.
+    depth = 0
+    last = 0
+    for i, char in enumerate(token):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth = max(0, depth - 1)
+        elif char == ":" and depth == 0:
+            last = i + 1
+    return token[last:]
+
+
+def tailwind_findings(html, filename):
+    parser = UtilityParser()
+    parser.feed(html)
+    findings = []
+    has_grid = False
+    has_theme = False
+    palette = r"(?:purple|violet|fuchsia|pink|magenta|indigo)"
+    for tag, tokens, line, snippet in parser.elements:
+        bases = [utility_base(t) for t in tokens]
+        classes = set(bases)
+        has_theme |= any("dark" in t.split(":")[:-1] for t in tokens)
+        has_grid |= any(c == "grid" or c.startswith("grid-cols-") for c in classes)
+        def add(rule):
+            findings.append(Finding(rule, filename, line, snippet))
+
+        # Tailwind's 3xl is exactly 24px: include this common card default,
+        # while arbitrary radii follow the CSS rule's strictly >24px threshold.
+        radius = "rounded-3xl" in classes
+        radius |= "rounded-full" in classes and any(
+            re.match(r"^(?:p|px|py)-", c) for c in classes)
+        for c in classes:
+            m = re.fullmatch(r"rounded-\[(\d+(?:\.\d+)?)(px|rem)\]", c)
+            if m and float(m.group(1)) * (16 if m.group(2) == "rem" else 1) > 24:
+                radius = True
+        if radius:
+            add("SLOP-001")
+        translucent = any(c == "bg-transparent" or
+                          (re.fullmatch(r"bg-(?:white|black|[a-z]+-\d+)/(\d+(?:\.\d+)?)", c)
+                           and float(c.rsplit("/", 1)[1]) < 50) for c in classes)
+        if translucent and any(c == "backdrop-blur" or c.startswith("backdrop-blur-")
+                               for c in classes):
+            add("SLOP-002")
+        if any(re.fullmatch(r"shadow-" + palette + r"-\d+(?:/\d+)?", c) or
+               (c.startswith("shadow-[") and any(is_purple_family(color) for color in
+                extract_colors(c.replace("_", " ")))) for c in classes):
+            add("SLOP-003")
+        gradient = any(c.startswith(("bg-gradient-to-", "bg-linear-to-")) for c in classes)
+        stops = any(re.match(r"^(?:from|via|to)-" + palette + r"(?:-|$|/)", c) or
+                    (re.match(r"^(?:from|via|to)-\[#", c) and
+                     any(is_purple_family(color) for color in extract_colors(c)))
+                    for c in classes)
+        if gradient and stops:
+            add("SLOP-004")
+        if tag in ("body", "html"):
+            for token in tokens:
+                c = utility_base(token)
+                if "dark" in token.split(":")[:-1]:
+                    continue
+                arbitrary = re.fullmatch(r"bg-\[(#[0-9a-fA-F]{3,8})\]", c)
+                if c in {"bg-black", "bg-neutral-950", "bg-zinc-950", "bg-gray-950", "bg-slate-950"} or (
+                        arbitrary and any(is_near_black(color) for color in extract_colors(arbitrary.group(1)))):
+                    add("SLOP-005")
+                    break
+        sizes = {c for c in classes if c in {"text-5xl", "text-6xl", "text-7xl", "text-8xl", "text-9xl"}}
+        if sizes and ("text-center" in classes or sizes & {"text-7xl", "text-8xl", "text-9xl"}):
+            add("SLOP-006")
+        if "mx-auto" in classes and classes & {"max-w-xs", "max-w-sm", "max-w-md", "max-w-lg", "max-w-xl", "max-w-2xl"}:
+            add("SLOP-007")
+    return findings, has_grid, has_theme
+
+
 # ---------------------------------------------------------------- detection
 
 class Finding:
@@ -368,6 +461,13 @@ def detect_paths(paths):
         if not path.is_file():
             print(f"warning: not found: {path}", file=sys.stderr)
             continue
+        if path.suffix.lower() != ".css":
+            html = path.read_text(encoding="utf-8", errors="replace")
+            html_texts.append((str(path), html))
+            tw_findings, tw_grid, tw_theme = tailwind_findings(html, str(path))
+            findings.extend(tw_findings)
+            has_grid |= tw_grid
+            has_light_path |= tw_theme
         for src in extract_css_sources(path):
             kind = src[0]
             filename, text, offset = src[1], src[2], src[3]
@@ -517,6 +617,7 @@ def detect_paths(paths):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Detect AI-slop web design (deterministic).")
+    ap.add_argument("--version", action="version", version=__version__)
     ap.add_argument("paths", nargs="+", help="HTML and/or CSS files to scan")
     ap.add_argument("--json", action="store_true", help="Emit JSON report")
     ap.add_argument("--fail-under", type=int, default=0,
