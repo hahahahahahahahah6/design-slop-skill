@@ -20,6 +20,8 @@ Invoke this skill **every time you generate or significantly restyle a web page*
 4. Re-run the detector on the fixed file; confirm the score dropped.
 5. Anything the fixer can't do automatically (noted below) — fix by hand.
 
+The detector also scans Tailwind utility classes and respects `dark:` theme variants and grid utilities. The fixer rewrites CSS only; edit flagged Tailwind classes manually or with a design-aware agent.
+
 The scripts are stdlib-only Python. No network, no API keys, no dependencies.
 
 ## The 7 slop rules (bilingual)
@@ -95,6 +97,7 @@ After fixing, confirm:
 
 ## Limitations
 
+- Tailwind `rounded-3xl` (24px) is flagged as a common card default; arbitrary radii and CSS use a strictly greater than 24px threshold. Centered `text-5xl` and above or uncentered `text-7xl` and above are flagged; `text-6xl` is 60px and `text-7xl` is 72px.
 - Regex-based CSS parsing: conservative by design. False negatives are possible
   (heavily minified or CSS-in-JS may be missed); false positives are treated as
   bugs — report them.
